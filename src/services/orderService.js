@@ -1,3 +1,5 @@
+const inventoryGrpc = require("../clients/inventoryGrpcClient");
+const config = require("../config");
 const db = require("../db/database");
 const catalogClient = require("../clients/catalogClient");
 const inventoryClient = require("../clients/inventoryClient");
@@ -39,7 +41,13 @@ async function createOrder({ userId, customer, items }) {
   const lines = await catalogClient.getPricedItems(items);
   const total = lines.reduce((s, l) => s + l.unitPrice * l.quantity, 0);
 
-  // 4. Réservation du stock
+  // Vérification rapide du stock par gRPC (scénario 1 du Lab 4)
+  if (config.USE_GRPC_CHECK) {
+    const enough = await inventoryGrpc.checkAvailability(items);
+    if (!enough) throw new HttpError(409, "Stock insuffisant");
+  }
+
+  // 4. Réservation du stock (REST, atomique)
   const reserved = await inventoryClient.reserve(items);
   if (!reserved) throw new HttpError(409, "Stock insuffisant");
 
