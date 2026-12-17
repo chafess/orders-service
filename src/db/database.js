@@ -1,92 +1,135 @@
-const Database = require("better-sqlite3");
-const path = require("path");
-const fs = require("fs");
+// Accès aux données d'Orders sur PostgreSQL (remplace SQLite)
+const { Pool } = require("pg");
 const crypto = require("crypto");
 
-const DATA_DIR = path.join(__dirname, "..", "..", "data");
-fs.mkdirSync(DATA_DIR, { recursive: true });
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL || "postgres://orders:orders@localhost:5433/orders",
+});
+pool.on("error", (e) => console.error("PostgreSQL :", e.message));
 
-const db = new Database(path.join(DATA_DIR, "orders.db"));
-db.pragma("foreign_keys = ON");
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, customer_name TEXT NOT NULL,
+    customer_address TEXT NOT NULL, customer_city TEXT NOT NULL,
+    total DOUBLE PRECISION NOT NULL CHECK (total >= 0),
+    status TEXT NOT NULL CHECK (status IN ('PENDING_PAYMENT','PAID','SHIPPED','DELIVERED','CANCELLED')),
+    created_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS order_items (
+    id SERIAL PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id),
+    product_id INTEGER NOT NULL, name TEXT NOT NULL,
+    price DOUBLE PRECISION NOT NULL CHECK (price >= 0),
+    quantity INTEGER NOT NULL CHECK (quantity > 0));
+  CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
+  CREATE TABLE IF NOT EXISTS saga_log (
+    order_id TEXT PRIMARY KEY, state TEXT NOT NULL, items JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+  CREATE TABLE IF NOT EXISTS outbox (
+    id BIGSERIAL PRIMARY KEY, order_id TEXT NOT NULL, type TEXT NOT NULL,
+    payload JSONB NOT NULL, published_at TIMESTAMPTZ);
+`;
 
-// ---------- Initialisation avec le schéma du prof ----------
-const tableExists = db
-  .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='orders'")
-  .get();
-
-if (!tableExists) {
-  db.exec(fs.readFileSync(path.join(DATA_DIR, "schema.sql"), "utf8"));
-  const seedPath = path.join(DATA_DIR, "seed.sql");
-  if (fs.existsSync(seedPath)) db.exec(fs.readFileSync(seedPath, "utf8"));
+let initialized;
+function ready() {
+  if (!initialized) {
+    initialized = pool.query(SCHEMA).catch((e) => { initialized = null; throw e; });
+  }
+  return initialized;
 }
 
-// ---------- Conversion ligne SQL -> JSON du contrat ----------
-function toOrder(row, items) {
-  return {
-    id: row.id,
-    userId: row.user_id,
-    customer: {
-      name: row.customer_name,
-      address: row.customer_address,
-      city: row.customer_city,
-    },
-    items: items.map((i) => ({
-      productId: i.product_id,
-      name: i.name,
-      price: i.price,
-      quantity: i.quantity,
+async function transaction(work) {
+  await ready();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await work(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+async function query(sql, params) {
+  await ready();
+  return pool.query(sql, params);
+}
+
+async function toOrders(db, rows) {
+  if (rows.length === 0) return [];
+  const items = (await db.query(
+    "SELECT * FROM order_items WHERE order_id = ANY($1) ORDER BY id",
+    [rows.map((r) => r.id)]
+  )).rows;
+  return rows.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    customer: { name: r.customer_name, address: r.customer_address, city: r.customer_city },
+    items: items.filter((i) => i.order_id === r.id).map((i) => ({
+      productId: i.product_id, name: i.name, price: i.price, quantity: i.quantity,
     })),
-    total: row.total,
-    status: row.status,
-    createdAt: row.created_at,
-  };
+    total: r.total,
+    status: r.status,
+    createdAt: r.created_at,
+  }));
 }
 
-function getItems(orderId) {
-  return db.prepare("SELECT * FROM order_items WHERE order_id = ?").all(orderId);
+async function getOrderById(id, db) {
+  await ready();
+  const conn = db || pool;
+  const { rows } = await conn.query("SELECT * FROM orders WHERE id = $1", [id]);
+  return (await toOrders(conn, rows))[0] || null;
 }
 
-// ---------- Fonctions d'accès ----------
-function createOrder({ userId, customer, lines, total }) {
-  const id = "order-" + crypto.randomUUID();
-  const createdAt = new Date().toISOString();
+async function getOrdersByUser(userId) {
+  const { rows } = await query(
+    "SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC", [userId]);
+  return toOrders(pool, rows);
+}
 
-  const insertOrder = db.prepare(`
-    INSERT INTO orders (id, user_id, customer_name, customer_address, customer_city, total, status, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', ?)
-  `);
-  const insertItem = db.prepare(`
-    INSERT INTO order_items (order_id, product_id, name, price, quantity)
-    VALUES (?, ?, ?, ?, ?)
-  `);
+// L'événement est écrit dans la MÊME transaction que la donnée (Transactional Outbox)
+async function addEvent(db, type, order) {
+  await db.query("INSERT INTO outbox (order_id, type, payload) VALUES ($1, $2, $3)",
+    [order.id, type, JSON.stringify(order)]);
+}
 
-  // Transaction : tout est enregistré, ou rien du tout
-  const save = db.transaction(() => {
-    insertOrder.run(id, userId, customer.name, customer.address, customer.city, total, createdAt);
+const newOrderId = () => "order-" + crypto.randomUUID();
+
+async function createOrder({ id, userId, customer, lines, total }) {
+  return transaction(async (db) => {
+    await db.query(
+      `INSERT INTO orders VALUES ($1,$2,$3,$4,$5,$6,'PENDING_PAYMENT',$7)`,
+      [id, userId, customer.name, customer.address, customer.city, total, new Date().toISOString()]);
     for (const l of lines) {
-      insertItem.run(id, l.productId, l.name, l.unitPrice, l.quantity);
+      await db.query(
+        "INSERT INTO order_items (order_id, product_id, name, price, quantity) VALUES ($1,$2,$3,$4,$5)",
+        [id, l.productId, l.name, l.unitPrice, l.quantity]);
     }
+    await db.query("UPDATE saga_log SET state = 'COMPLETED', updated_at = now() WHERE order_id = $1", [id]);
+    const order = await getOrderById(id, db);
+    await addEvent(db, "OrderCreated", order);
+    return order;
   });
-  save();
-
-  return getOrderById(id);
 }
 
-function getOrderById(id) {
-  const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(id);
-  return row ? toOrder(row, getItems(id)) : null;
+// Change le statut seulement s'il n'a pas bougé entre-temps (évite une double annulation)
+async function changeStatus(id, from, to) {
+  return transaction(async (db) => {
+    const r = await db.query("UPDATE orders SET status = $1 WHERE id = $2 AND status = $3", [to, id, from]);
+    if (r.rowCount === 0) return null;
+    const order = await getOrderById(id, db);
+    if (to === "CANCELLED") {
+      const items = order.items.map((i) => ({ productId: i.productId, quantity: i.quantity }));
+      await db.query(
+        `INSERT INTO saga_log (order_id, state, items) VALUES ($1,'COMPENSATION_PENDING',$2)
+         ON CONFLICT (order_id) DO UPDATE SET state = 'COMPENSATION_PENDING', items = $2, updated_at = now()`,
+        [id, JSON.stringify(items)]);
+    }
+    await addEvent(db, to === "CANCELLED" ? "OrderCancelled" : "OrderStatusChanged", order);
+    return order;
+  });
 }
 
-function getOrdersByUser(userId) {
-  const rows = db
-    .prepare("SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC")
-    .all(userId);
-  return rows.map((r) => toOrder(r, getItems(r.id)));
-}
-
-function updateStatus(id, status) {
-  db.prepare("UPDATE orders SET status = ? WHERE id = ?").run(status, id);
-  return getOrderById(id);
-}
-
-module.exports = { createOrder, getOrderById, getOrdersByUser, updateStatus };
+module.exports = { pool, ready, query, transaction, newOrderId, createOrder, getOrderById, getOrdersByUser, changeStatus };
