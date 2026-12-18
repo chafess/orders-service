@@ -1,0 +1,12 @@
+node_modules/
+test/
+.git/
+.gitkeep
+.env
+README.md
+*.log
+**/*.db
+**/*.db-shm
+**/*.db-wal
+stubs/
+docs/
