@@ -10,8 +10,8 @@
 
 | Scénario | CPU moyen observé | Répliques observées | Théorie |
 |---|---|---|---|
-| Normal |  |  | 1 |
-| Flash |  |  | 4 |
+| Normal (RATE=130) | environ 60 % (120m) | 1 | 1 |
+| Flash (RATE=590) | environ 73 % (146m par Pod) | 4 | 4 |
 
 La théorie suppose une charge constante répartie entre les Pods : à 1 Pod en période normale il porte environ 120m (60 %), à 4 Pods en vente flash environ 135m chacun (67,5 %). Comme la vente a des horaires fixes (20h-22h), on pourrait aussi augmenter minReplicas juste avant.
 
