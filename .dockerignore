@@ -10,3 +10,5 @@ README.md
 **/*.db-wal
 stubs/
 docs/
+certs/
+tests/

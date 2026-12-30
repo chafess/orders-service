@@ -1,10 +1,19 @@
 // Copie data/orders.db (SQLite) vers PostgreSQL. Peut être relancé sans créer de doublons.
 const path = require("path");
+const fs = require("fs");
 const Database = require("better-sqlite3");
 const db = require("../src/db/database");
 
 (async () => {
-  const sqlite = new Database(path.join(__dirname, "..", "data", "orders.db"), { readonly: true });
+  const data = path.join(__dirname, "..", "data");
+  const file = path.join(data, "orders.db");
+  // Sur un clone neuf, la base SQLite initiale est recréée depuis schema.sql et seed.sql
+  if (!fs.existsSync(file)) {
+    const init = new Database(file);
+    for (const f of ["schema.sql", "seed.sql"]) init.exec(fs.readFileSync(path.join(data, f), "utf8"));
+    init.close();
+  }
+  const sqlite = new Database(file, { readonly: true });
   const orders = sqlite.prepare("SELECT * FROM orders").all();
   const items = sqlite.prepare("SELECT * FROM order_items").all();
 

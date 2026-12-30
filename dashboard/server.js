@@ -3,6 +3,8 @@ const express = require("express");
 const cors = require("cors");
 const { Pool } = require("pg");
 const { Kafka, logLevel } = require("kafkajs");
+const { authenticate, requireAdmin } = require("../src/security/auth");
+const errorHandler = require("../src/errorHandler");
 
 const pool = new Pool({
   connectionString: process.env.DASHBOARD_DATABASE_URL || "postgres://orders:orders@localhost:5433/dashboard",
@@ -36,7 +38,8 @@ async function main() {
     id TEXT PRIMARY KEY, user_id TEXT, total DOUBLE PRECISION, status TEXT, items JSONB, event_id BIGINT)`);
   const app = express();
   app.use(cors());
-  app.get("/api/dashboard", (req, res, next) => summary().then((s) => res.json(s), next));
+  app.get("/api/dashboard", authenticate, requireAdmin, (req, res, next) => summary().then((s) => res.json(s), next));
+  app.use(errorHandler);
   app.listen(8091, () => console.log("Dashboard sur http://localhost:8091/api/dashboard"));
 
   const consumer = new Kafka({

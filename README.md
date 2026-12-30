@@ -1,7 +1,7 @@
 # Service Orders (port 8084)
 
 Microservice REST de gestion des commandes pour la plateforme e-commerce MSOA.
-Technologies : Node.js, Express, SQLite (better-sqlite3).
+Technologies : Node.js, Express, PostgreSQL, Kafka.
 
 ## Responsabilité
 Orders gère le cycle de vie des commandes (création, consultation, statut, annulation)
@@ -25,8 +25,8 @@ npm run dev     # développement (nodemon)
 npm start       # production
 ```
 Le service écoute sur http://localhost:8084 (test : `/health`).
-La base `data/orders.db` est créée automatiquement à partir de `data/schema.sql`
-et `data/seed.sql`.
+Démarrage complet (PostgreSQL, JWT, certificats) : voir `LANCER.md`.
+`JWT_SECRET` (ou `JWT_PUBLIC_KEY_FILE`) est obligatoire.
 
 ## Configuration
 Les URL des services voisins sont dans `src/config.js` (modifiables par variables
@@ -83,11 +83,10 @@ Orders répond 503 et ne crée rien. Si l'enregistrement en base échoue après
 la réservation, le stock est libéré (compensation, principe de la Saga).
 
 ## Données
-Base propre au service (data ownership) : tables `orders` et `order_items`
-(schéma fourni par l'enseignant). Les prix et noms sont figés dans la ligne
-de commande (snapshot).
+Base PostgreSQL propre au service : `orders`, `order_items`, `saga_log`, `outbox`.
+Les prix et noms sont figés dans la ligne de commande.
 
-
-## Limites
-L'isolation des utilisateurs repose sur le filtre `userId`. Une amélioration serait
-de valider le token auprès du service Auth.
+## Sécurité
+Tous les endpoints `/api/orders` exigent un JWT (401 sinon) et vérifient le
+propriétaire ou le rôle (403). API interne mTLS sur le port 8444.
+Détails : `REPONSES-LAB9.md`.

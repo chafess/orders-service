@@ -1,43 +1,33 @@
-/*const express = require("express");
-const cors = require("cors");
-const config = require("./config");
-
-const app = express();
-app.use(cors({ origin: config.FRONTEND_ORIGINS }));
-app.use(express.json());
-
-app.get("/health", (req, res) =>
-  res.json({ service: "orders", status: "UP" })
-);
-
-app.listen(config.PORT, () =>
-  console.log(`Orders service sur http://localhost:${config.PORT}`)
-);
-*/
+const fs = require("fs");
 const express = require("express");
 const cors = require("cors");
 const config = require("./config");
 const ordersRouter = require("./routes/orders");
+const errorHandler = require("./errorHandler");
+const { createInternalServer } = require("./internal");
 
 const app = express();
 app.use(cors({ origin: config.FRONTEND_ORIGINS }));
 app.use(express.json());
+app.use((req, res, next) => { req.body ??= {}; next(); });
 
 app.get("/health", (req, res) =>
   res.json({ service: "orders", status: "UP" })
 );
 
 app.use("/api/orders", ordersRouter);
+app.use(errorHandler);
 
-// Gestion centralisée des erreurs
-app.use((err, req, res, next) => {
-  const status = err.status || 500;
-  const message = err.status ? err.message : "Erreur interne du serveur";
-  if (!err.status) console.error(err);
-  res.status(status).json({ error: message, message });
-});
+if (require.main === module) {
+  app.listen(config.PORT, () =>
+    console.log(`Orders service sur http://localhost:${config.PORT}`)
+  );
+  if (fs.existsSync(`${config.MTLS_DIR}/orders-service.key`)) {
+    createInternalServer(config.MTLS_DIR).listen(config.MTLS_PORT, () =>
+      console.log(`API interne mTLS sur https://localhost:${config.MTLS_PORT}`));
+  } else {
+    console.log("mTLS désactivé : certificats absents (voir scripts/gen-certs.sh)");
+  }
+}
 
-app.listen(config.PORT, () =>
-  console.log(`Orders service sur http://localhost:${config.PORT}`)
-);
-
+module.exports = app;

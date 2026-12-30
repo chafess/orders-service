@@ -14,15 +14,36 @@ spec:
     spec:
       containers:
       - name: orders
-        image: ffddoo/orders-service:1.0
+        image: ffddoo/orders-service:2.0
         ports:
         - containerPort: 8084
         env:
         - name: PORT
           value: "8084"
+        - name: DATABASE_URL
+          value: postgres://orders:orders@orders-db:5432/orders
+        - name: KAFKA_BROKERS
+          value: "off"
+        - name: CATALOG_URL
+          value: http://catalogue-service:8082
+        - name: INVENTORY_URL
+          value: http://inventory-service:8083
+        - name: INVENTORY_GRPC_URL
+          value: inventory-service:50051
+        - name: SHIPPING_URL
+          value: http://shipping-service:8086
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: jwt
+              key: secret
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8084
         resources:
           requests:
-            cpu: "100m"
+            cpu: "200m"
             memory: "128Mi"
           limits:
             cpu: "500m"
